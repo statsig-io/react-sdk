@@ -1,0 +1,57 @@
+name: Windows dependency validation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - package.json
+      - package-lock.json
+      - .github/scripts/windows-dependencies.test.cjs
+      - .github/workflows/windows-dependency-validation.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-dependencies:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      # The existing prepare script uses rm; retain its Git Bash behavior on Windows.
+      npm_config_script_shell: 'C:\Program Files\Git\bin\bash.exe'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Confirm native Windows and record versions
+        shell: pwsh
+        run: |
+          node -e "console.log(process.platform, process.version); if (process.platform !== 'win32') process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --version
+      - name: Install locked dependencies and build SDK
+        run: npm ci --no-audit --no-fund
+      - name: Validate installed target resolutions
+        run: npm ls cross-spawn ws --all
+      - name: Check TypeScript
+        run: npx --no-install tsc --noEmit
+      - name: Run native Windows regressions and WebSocket checks
+        shell: pwsh
+        run: |
+          node --test --test-reporter=tap .github/scripts/windows-dependencies.test.cjs | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-dependency-validation.tap"
+          exit $LASTEXITCODE
+      - name: Run React SDK tests when configured
+        if: hashFiles('jest.config.js') != ''
+        run: npm test -- --runInBand --watchman=false
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-dependency-validation
+          path: ${{ runner.temp }}/windows-dependency-validation.tap
+          if-no-files-found: ignore
+          retention-days: 14
